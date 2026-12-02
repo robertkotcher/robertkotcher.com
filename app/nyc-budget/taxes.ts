@@ -4,7 +4,7 @@ export const annualTaxTotalRow = 20;
 export const effectiveTaxRateRow = 21;
 export const taxRowCount = 23;
 
-// 2026 joint return estimate for the salary slider's $220k–$320k range.
+// 2026 joint return estimate for the salary slider's $180k–$320k range.
 export const defaultTaxCells: SheetCells = {
   A1: "Income and taxes", B1: "Amount", C1: "Notes", D1: "Notes 2",
   A2: "Gross annual income", B2: "=SALARY",

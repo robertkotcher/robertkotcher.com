@@ -34,7 +34,7 @@ function planToCells(plan: RetirementPlan): SheetCells {
 export default function BudgetSheet({ initialPlan, endpoint, variant }: { initialPlan: RetirementPlan; endpoint: string; variant?: "spain" }) {
   const isSpain = variant === "spain";
   const defaultSalary = isSpain ? 180_000 : 250_000;
-  const minSalary = isSpain ? 80_000 : 220_000;
+  const minSalary = isSpain ? 80_000 : 180_000;
   const maxSalary = isSpain ? 350_000 : 320_000;
   const salaryNotches = Array.from({ length: (maxSalary - minSalary) / salaryStep + 1 }, (_, index) => minSalary + index * salaryStep);
   const prompts = usePromptCells(endpoint);
