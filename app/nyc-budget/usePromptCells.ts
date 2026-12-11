@@ -2,13 +2,11 @@
 
 import { isRowColorKey } from "./row-colors";
 import { useEffect, useRef, useState } from "react";
-import type { ScheduleSettings } from "./prompt-schedule";
-import { isPromptFormula, type PromptJob } from "./prompt-formula";
 
 import type { RowChange } from "./budget-rows";
 import { isColumnWidthKey } from "./column-widths";
 
-type StoredCell = (PromptJob & { cell_value: null }) | {
+type StoredCell = {
   sheet: string;
   cell: string;
   formula: null;
@@ -44,8 +42,7 @@ export function usePromptCells(endpoint: string) {
       }
     }
     void refresh();
-    const timer = setInterval(refresh, 2500);
-    return () => { abort.abort(); clearInterval(timer); };
+    return () => { abort.abort(); };
   }, [endpoint]);
 
   useEffect(() => {
@@ -56,12 +53,6 @@ export function usePromptCells(endpoint: string) {
 
   function replaceRecords(rows: StoredCell[]) {
     setRecords(Object.fromEntries(rows.map((record) => [keyFor(record.sheet, record.cell), record])));
-  }
-
-  function jobsFor(sheet: string) {
-    return Object.fromEntries(Object.values(records).flatMap((record) =>
-      record.sheet === sheet && record.formula !== null ? [[record.cell, record]] : [],
-    ));
   }
 
   function valuesFor(sheet: string): Record<string, string> {
@@ -82,11 +73,14 @@ export function usePromptCells(endpoint: string) {
     return writes.current;
   }
 
-  function edit(sheet: string, cell: string, value: string, schedule?: ScheduleSettings | null, layout?: { revision: number; storageCell: string }) {
+  function edit(sheet: string, cell: string, value: string, layout?: { revision: number; storageCell: string }) {
     const key = keyFor(sheet, layout?.storageCell ?? cell);
-    const formula = sheet !== "settings" && isPromptFormula(value) ? value : null;
+    if (sheet !== "settings" && /^\s*=?\s*PROMPT\s*\(/i.test(value)) {
+      setToast({ text: "Research workflows have been removed. Enter a value or spreadsheet formula.", error: true });
+      return;
+    }
     const existing = records[key];
-    if (schedule === undefined && formula === (existing?.formula ?? null) && (formula || existing?.cell_value === value) && pending.current === 0) return;
+    if (existing?.cell_value === value && pending.current === 0) return;
 
     if (sheet === "settings" && (isColumnWidthKey(cell) || isRowColorKey(cell))) {
       setRecords((previous) => ({ ...previous, [key]: { sheet, cell, formula: null, cell_value: value } }));
@@ -96,20 +90,17 @@ export function usePromptCells(endpoint: string) {
       const response = await fetch(endpoint, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sheet, cell, value, formula, schedule, revision: layout?.revision }),
+        body: JSON.stringify({ sheet, cell, value, formula: null, revision: layout?.revision }),
       });
       if (response.status === 404) {
         if (layout) throw new Error("Could not save the cell.");
-        if (formula) throw new Error("Prompt cells are available in the local budget preview.");
         setRecords((previous) => ({ ...previous, [key]: { sheet, cell, formula: null, cell_value: value } }));
         return;
       }
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? "Could not save the cell.");
       if (sheet !== "settings" || !(isColumnWidthKey(cell) || isRowColorKey(cell))) setRecords((previous) => ({ ...previous, [key]: result }));
-      if (formula || existing?.formula) {
-        setToast({ text: `${cell} · Prompt ${formula === null ? "deleted" : existing?.formula ? "updated" : "created"}.`, error: false });
-      }
+
     });
   }
 
@@ -126,5 +117,5 @@ export function usePromptCells(endpoint: string) {
     });
   }
 
-  return { jobsFor, valuesFor, edit, changeRow, loaded, loadFailed, toast };
+  return { valuesFor, edit, changeRow, loaded, loadFailed, toast };
 }

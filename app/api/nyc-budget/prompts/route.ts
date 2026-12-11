@@ -1,17 +1,12 @@
 import { isRowColor, isRowColorKey } from "../../../nyc-budget/row-colors";
 import type { PoolClient } from "pg";
-import { after, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { promptDb } from "../../../nyc-budget/prompt-db";
 import { budgetLayoutKey, budgetRowIds, maxBudgetRows, readRowChanges } from "../../../nyc-budget/budget-rows";
 import { shiftRowReferences } from "../../../nyc-budget/formulas";
-import { promptText } from "../../../nyc-budget/prompt-formula";
-import { buildPromptSchedule } from "../../../nyc-budget/prompt-schedule";
 
 import { columns, isColumnLayoutKey, readColumnShares } from "../../../nyc-budget/column-widths";
 
-import { dispatchProductionPrompt } from "../../../nyc-budget/production-prompts";
-
-export const maxDuration = 120;
 export const runtime = "nodejs";
 
 function deny(request: Request, write = false) {
@@ -29,7 +24,7 @@ export async function GET(request: Request) {
   const denied = deny(request);
   if (denied) return denied;
   try {
-    const { rows } = await promptDb().query("SELECT * FROM budget_prompt_cells WHERE formula IS NOT NULL OR cell_value IS NOT NULL");
+    const { rows } = await promptDb().query("SELECT sheet, cell, NULL AS formula, COALESCE(cell_value, result, '') AS cell_value FROM budget_prompt_cells WHERE formula IS NOT NULL OR cell_value IS NOT NULL");
     return NextResponse.json(rows, { headers: { "Cache-Control": "no-store" } });
   } catch {
     return NextResponse.json({ error: "Could not load saved cells. Check the local database." }, { status: 503 });
@@ -116,7 +111,7 @@ export async function PATCH(request: Request) {
         ON CONFLICT (sheet, cell) DO UPDATE SET cell_value = EXCLUDED.cell_value
       `, [budgetLayoutKey, JSON.stringify([...changes, { row, insert }])]);
 
-      const { rows } = await db.query("SELECT * FROM budget_prompt_cells WHERE formula IS NOT NULL OR cell_value IS NOT NULL");
+      const { rows } = await db.query("SELECT sheet, cell, NULL AS formula, COALESCE(cell_value, result, '') AS cell_value FROM budget_prompt_cells WHERE formula IS NOT NULL OR cell_value IS NOT NULL");
       return NextResponse.json(rows);
     });
   } catch {
@@ -132,9 +127,6 @@ export async function PUT(request: Request) {
   let cell: string;
   let formula: string | null;
   let value: string | null;
-  let researchPrompt: string | null;
-  let schedule: ReturnType<typeof buildPromptSchedule>;
-  let replaceSchedule: boolean;
   let revision: number | undefined;
   try {
     const body = await request.json();
@@ -145,7 +137,7 @@ export async function PUT(request: Request) {
     if (!isColor && !isSalary && !isColumnWidth && (!["budget", "retirement"].includes(sheet) || !(sheet === "budget" ? /^[A-D][1-9]\d{0,2}$/ : /^[A-D](?:[1-9]|[1-4]\d|5[0-8])$/).test(cell))) {
       throw new Error("Invalid sheet or cell.");
     }
-    if (formula !== null && (typeof formula !== "string" || formula.length > 4096)) throw new Error("Invalid formula.");
+    if (formula !== null || body.schedule != null || /^\s*=?\s*PROMPT\s*\(/i.test(body.value ?? "")) throw new Error("Research workflows have been removed.");
     value = formula === null ? body.value ?? "" : null;
     if (value !== null && (typeof value !== "string" || value.length > 4096)) throw new Error("Invalid cell value.");
     if (isColor && !isRowColor(value)) throw new Error("Invalid row color.");
@@ -155,34 +147,22 @@ export async function PUT(request: Request) {
     if (isColumnWidth && !readColumnShares(value ?? undefined)) {
       throw new Error("Invalid column width.");
     }
-    researchPrompt = formula === null ? null : promptText(formula);
-    replaceSchedule = formula === null || body.schedule !== undefined;
-    schedule = formula === null ? null : buildPromptSchedule(body.schedule);
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : "Invalid prompt." }, { status: 400 });
+    return NextResponse.json({ error: error instanceof Error ? error.message : "Invalid cell." }, { status: 400 });
   }
 
   try {
     const save = async (db: PoolClient | ReturnType<typeof promptDb>, address: string) => {
       const { rows } = await db.query(
-        `WITH saved AS (
-          INSERT INTO budget_prompt_cells
-            (sheet, cell, formula, research_prompt, schedule, next_run_at, status, cell_value)
-          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-          ON CONFLICT (sheet, cell) DO UPDATE SET
-            version = budget_prompt_cells.version + 1, formula = EXCLUDED.formula,
-            research_prompt = EXCLUDED.research_prompt,
-            schedule = CASE WHEN $9 THEN EXCLUDED.schedule ELSE budget_prompt_cells.schedule END,
-            next_run_at = EXCLUDED.next_run_at, status = EXCLUDED.status, cell_value = EXCLUDED.cell_value, result = NULL, error = NULL
-          RETURNING *
-        ), cancelled AS (
-          UPDATE budget_prompt_runs r SET status = 'cancel_requested'
-          FROM saved s WHERE r.sheet = s.sheet AND r.cell = s.cell AND r.version < s.version
-            AND r.status = 'running'
-        )
-        SELECT * FROM saved`,
-        [sheet, address, formula, researchPrompt, schedule, formula ? new Date() : null,
-          formula ? "queued" : "saved", value, replaceSchedule],
+        `INSERT INTO budget_prompt_cells
+          (sheet, cell, formula, research_prompt, schedule, next_run_at, status, cell_value)
+         VALUES ($1, $2, NULL, NULL, NULL, NULL, 'saved', $3)
+         ON CONFLICT (sheet, cell) DO UPDATE SET
+           version = budget_prompt_cells.version + 1, formula = NULL,
+           research_prompt = NULL, schedule = NULL, next_run_at = NULL,
+           status = 'saved', cell_value = EXCLUDED.cell_value, result = NULL, error = NULL
+         RETURNING *`,
+        [sheet, address, value],
       );
       return NextResponse.json(rows[0]);
     };
@@ -193,22 +173,11 @@ export async function PUT(request: Request) {
       if (id === undefined) return NextResponse.json({ error: "Invalid row." }, { status: 400 });
       return save(db, cell[0] + id);
     }) : await save(promptDb(), cell);
-    if (formula && response.ok) after(async () => {
-      if (process.env.VERCEL_ENV === "production") {
-        await dispatchProductionPrompt();
-        return;
-      }
-      const origin = process.env.NYC_BUDGET_EVE_URL ?? "http://127.0.0.1:2034";
-      await fetch(`${origin}/eve/v1/dev/schedules/dispatch`, {
-        method: "POST", signal: AbortSignal.timeout(310_000),
-      }).catch(() => {});
-    });
     return response;
   } catch {
     return NextResponse.json({ error: "Could not save the cell. Check the local database." }, { status: 503 });
   }
 }
-
 
 export async function DELETE(request: Request) {
   const denied = deny(request, true);

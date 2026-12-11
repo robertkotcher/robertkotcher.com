@@ -1,11 +1,6 @@
 "use client";
 
 import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import type { ScheduleSettings } from "./prompt-schedule";
-import PromptScheduleEditor from "./PromptScheduleEditor";
-import { type PromptJob } from "./prompt-formula";
 import { evaluateSheet, type SheetCells } from "./formulas";
 
 import { columns, minShare, totalShare, type ColumnShares } from "./column-widths";
@@ -18,11 +13,10 @@ const currency = new Intl.NumberFormat("en-US", { style: "currency", currency: "
 type CellUndo = {
   previous: string;
   next: string;
-  schedule?: ScheduleSettings | null;
 };
 
 export default function SpreadsheetGrid({
-  cells, update, inputs, readOnlyCells, label, promptJobs, columnShares, onColumnResize,
+  cells, update, inputs, readOnlyCells, label, columnShares, onColumnResize,
   rowIds, rowsReady, changeRow, model, rowColors, onRowColorChange,
 }: {
   rowColors: Record<string, string>;
@@ -32,11 +26,10 @@ export default function SpreadsheetGrid({
   rowIds: number[];
   rowsReady: boolean;
   changeRow: (change: RowChange) => Promise<void>;
-  update: (address: string, value: string, schedule?: ScheduleSettings | null) => void;
+  update: (address: string, value: string) => void;
   inputs: Record<string, number>;
   readOnlyCells: ReadonlySet<string>;
   label: string;
-  promptJobs: Record<string, PromptJob>;
   columnShares: ColumnShares;
   onColumnResize: (shares: ColumnShares) => void;
 }) {
@@ -117,8 +110,7 @@ export default function SpreadsheetGrid({
   }
 
   function raw(address: string) {
-    const job = readOnlyCells.has(address) ? undefined : promptJobs[address];
-    return job?.formula ?? cells[address] ?? "";
+    return cells[address] ?? "";
   }
 
   function undoHistory() {
@@ -131,21 +123,7 @@ export default function SpreadsheetGrid({
     const history = undoHistory();
     const previous = raw(address);
     if (value === previous) return;
-    const job = promptJobs[address];
-    const schedule = job?.schedule;
-    let previousSchedule: ScheduleSettings | null | undefined;
-    if (schedule) {
-      const [minute, hour, day, , weekday] = schedule.cron.split(" ");
-      previousSchedule = {
-        cadence: schedule.cadence,
-        timezone: schedule.timezone,
-        time: [hour, minute].map((part) => part.padStart(2, "0")).join(":"),
-        day: schedule.cadence === "weekly" ? weekday : day,
-      };
-    } else if (job) {
-      previousSchedule = null;
-    }
-    history.set(address, { previous, next: value, schedule: previousSchedule });
+    history.set(address, { previous, next: value });
     update(address, value);
   }
 
@@ -156,7 +134,7 @@ export default function SpreadsheetGrid({
     history.delete(address);
     const current = raw(address);
     if (current === change.next || current === change.previous) {
-      update(address, change.previous, change.schedule);
+      update(address, change.previous);
     }
   }
 
@@ -359,8 +337,6 @@ export default function SpreadsheetGrid({
                     {columns.map((column) => {
                       const address = column + row;
                       const readOnly = readOnlyCells.has(address);
-                      const job = readOnly ? undefined : promptJobs[address];
-                      const loading = job?.status === "queued" || job?.status === "running";
                       const value = read(address);
                       const isSelected = selected === address;
                       const isEditing = isSelected && editing === address;
@@ -371,36 +347,10 @@ export default function SpreadsheetGrid({
                         <td key={address} className={isSelected ? "selected-cell" : undefined}
                           onClick={(event) => {
                             if (event.target === event.currentTarget) {
-                              event.currentTarget.querySelector<HTMLElement>(".prompt-result, input, textarea")?.focus();
+                              event.currentTarget.querySelector<HTMLElement>("input, textarea")?.focus();
                             }
                           }}>
-                          {job ? (
-                            <div className="prompt-result" id={`budget-cell-${address}`} tabIndex={0}
-                              aria-label={`Prompt cell ${address}`} onFocus={() => expandCell(address)}
-                              onClick={() => expandCell(address)}
-                              onKeyDown={(event) => cellKey(event, address, false)}>
-                              <div className="prompt-result-line">
-                                <PromptScheduleEditor key={job.version} cell={address} schedule={job.schedule}
-                                  researchPrompt={job.research_prompt} loading={loading} update={update} />
-                                {job.result && (isSelected && cellExpanded ? (
-                                  <div className="prompt-result-markdown">
-                                    <ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml
-                                      allowedElements={["a", "p", "ul", "ol", "li", "strong", "em", "code", "pre", "br", "del",
-                                        "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "table", "thead", "tbody", "tr", "th", "td", "hr"]}
-                                      unwrapDisallowed>
-                                      {job.result}
-                                    </ReactMarkdown>
-                                  </div>
-                                ) : <span className="prompt-result-preview">{job.result}</span>)}
-                              </div>
-                              {job.schedule && job.next_run_at && job.status !== "queued" && (
-                                <small className="prompt-next-run">Next run {new Intl.DateTimeFormat("en-US", {
-                                  timeZone: job.schedule.timezone, dateStyle: "medium", timeStyle: "short",
-                                }).format(new Date(job.next_run_at))}</small>
-                              )}
-                              {!loading && job.status !== "complete" && <small>{job.error ?? job.status}</small>}
-                            </div>
-                          ) : <CellEditor id={`budget-cell-${address}`} aria-label={`Cell ${address}`} maxLength={4096} readOnly={readOnly || !isEditing}
+                          <CellEditor id={`budget-cell-${address}`} aria-label={`Cell ${address}`} maxLength={4096} readOnly={readOnly || !isEditing}
                             className={isNote && isSelected && cellExpanded ? "expanded-note" : typeof value === "number" ? "numeric-cell" : undefined}
                             rows={isNote ? 1 : undefined}
                             value={isEditing ? draft : display}
@@ -419,7 +369,7 @@ export default function SpreadsheetGrid({
                             }}
                             onChange={(event) => setDraft(event.target.value)}
                             onBlur={() => commit(address)}
-                            onKeyDown={(event) => cellKey(event, address, !readOnly)} />}
+                            onKeyDown={(event) => cellKey(event, address, !readOnly)} />
                         </td>
                       );
                     })}

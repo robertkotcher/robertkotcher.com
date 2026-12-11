@@ -52,7 +52,6 @@ export default function BudgetSheet({ initialPlan, endpoint, variant }: { initia
   const sliderSalary = salaryDraft ?? Math.min(maxSalary, Math.max(minSalary,
     minSalary + Math.round((savedSalary - minSalary) / salaryStep) * salaryStep));
   const savedCells = prompts.valuesFor("budget");
-  const savedJobs = prompts.jobsFor("budget");
   const layout = String(settings[budgetLayoutKey] ?? "");
   const { changes, rowIds } = useMemo(() => {
     const changes = readRowChanges(layout);
@@ -60,7 +59,6 @@ export default function BudgetSheet({ initialPlan, endpoint, variant }: { initia
   }, [layout, isSpain]);
   const defaults = useMemo(() => budgetDefaults(changes, false, isSpain ? spain.cells : undefined), [changes, isSpain]);
   const cells = { ...defaults };
-  const jobs: typeof savedJobs = {};
   const readOnlyCells = new Set<string>();
   rowIds.forEach((id, index) => {
     for (const column of columns) {
@@ -68,7 +66,6 @@ export default function BudgetSheet({ initialPlan, endpoint, variant }: { initia
       const address = column + (index + 1);
       if (!isSpain && calculatedTaxCells.has(storageCell)) readOnlyCells.add(address);
       else if (Object.hasOwn(savedCells, storageCell)) cells[address] = savedCells[storageCell];
-      else if (savedJobs[storageCell]) jobs[address] = savedJobs[storageCell];
     }
   });
   const retirement = { ...planToCells(initialPlan), ...prompts.valuesFor("retirement") };
@@ -148,13 +145,13 @@ export default function BudgetSheet({ initialPlan, endpoint, variant }: { initia
                   </table>
                 </div>
               </div>
-              {prompts.loadFailed && <p role="status">Couldn’t load the budget. Retrying…</p>}
+              {prompts.loadFailed && <p role="status">Couldn’t load the budget. Reload the page to try again.</p>}
             </>
           ) : <SpreadsheetGrid model={isSpain ? spain : undefined} {...gridSizing} label="Income, taxes, and expenses"
-            cells={cells} readOnlyCells={readOnlyCells} promptJobs={jobs} rowIds={rowIds}
+            cells={cells} readOnlyCells={readOnlyCells} rowIds={rowIds}
             rowsReady={prompts.loaded} changeRow={(change) => prompts.changeRow(change, changes.length)}
             inputs={{ SALARY: salary, RETIREMENT: contribution }}
-            update={(address, value, schedule) => prompts.edit("budget", address, value, schedule, {
+            update={(address, value) => prompts.edit("budget", address, value, {
               revision: changes.length, storageCell: address[0] + rowIds[Number(address.slice(1)) - 1],
             })} />}
         </section>

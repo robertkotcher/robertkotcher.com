@@ -1,5 +1,3 @@
-import { isPromptFormula } from "./prompt-formula";
-
 type Value = number | string;
 export type SheetCells = Record<string, string>;
 const reference = /^[A-D][1-9]\d*$/;
@@ -127,7 +125,7 @@ export function evaluateSheet(cells: SheetCells, rowCount: number, inputs: Recor
 }
 
 export function shiftRowReferences(value: string, row: number, insert: boolean): string {
-  if (!value.trimStart().startsWith("=") || isPromptFormula(value)) return value;
+  if (!value.trimStart().startsWith("=")) return value;
 
   const shift = (index: number) => index + (insert ? Number(index >= row) : -Number(index > row));
   return value.replace(/\b([A-D])([1-9]\d*)(?:\s*:\s*([A-D])([1-9]\d*))?\b/gi,
